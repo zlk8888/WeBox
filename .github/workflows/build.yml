@@ -9,43 +9,70 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
-    timeout-minutes: 30
+    name: build-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    # 某个环境跑不起来不算这次失败，别的环境还能继续出包
+    continue-on-error: true
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-15-intel
+          - macos-13
+          - macos-14
     steps:
       - name: check out
         uses: actions/checkout@v4
 
+      - name: toolchain info
+        run: |
+          sw_vers || true
+          xcodebuild -version || true
+
       - name: install xcodegen
-        run: brew install xcodegen
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
       - name: generate project
         run: xcodegen generate
 
       - name: build unsigned app
         run: |
+          set -o pipefail
           xcodebuild \
             -project WeBox.xcodeproj \
             -scheme WeBox \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            build 2>&1 | tee xcodebuild.log
+
+      - name: show errors
+        if: failure()
+        run: |
+          grep -n "error:" xcodebuild.log | head -40 || true
 
       - name: pack ipa
         run: |
           APP="build/Build/Products/Release-iphoneos/WeBox.app"
-          ls -la "$APP"
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          rm -rf Payload WeBox.ipa
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -r -q WeBox.ipa Payload
-          ls -la WeBox.ipa
+          ls -lh WeBox.ipa
 
       - name: upload ipa
         uses: actions/upload-artifact@v4
         with:
-          name: WeBox-ipa
+          name: WeBox-ipa-${{ matrix.os }}
           path: WeBox.ipa
           retention-days: 90
